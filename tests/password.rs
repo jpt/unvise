@@ -36,7 +36,7 @@ fn single_password_decrypts_both_forks() {
 fn auto_validating_decrypts_from_a_generated_serial() {
     // The user types one of the generated serials the installer accepts, not
     // the seed; the seed is read out of the serial, and it keys the data
-    assert_decrypts(AUTOVALIDATE, b"1231-B31232-11-B30976-2");
+    assert_decrypts(AUTOVALIDATE, b"1231-B31232-1");
     assert_decrypts(AUTOVALIDATE_12345, b"123451-B3160064-1");
 }
 

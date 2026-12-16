@@ -193,9 +193,12 @@ fn extract_mac(data: Vec<u8>, args: &Args, encoding: NameEncoding) {
     };
     let mut archive = archive.unwrap_or_else(|e| fail(&e.to_string()));
     if let Some(password) = &args.password {
-        archive = archive
-            .with_password(password)
-            .unwrap_or_else(|e| fail(&e.to_string()));
+        // a damaged archive with no password fails the same way
+        archive = archive.with_password(password).unwrap_or_else(|e| {
+            fail(&format!(
+                "{e}. If the installer does not ask for a password, run again without --password"
+            ))
+        });
     }
 
     let info = &archive.info;
