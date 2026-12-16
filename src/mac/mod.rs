@@ -5,11 +5,16 @@
 //! fixed offsets, and works out where each version keeps its name fields
 //! from the spacing of the tags
 
+mod archive;
+mod password;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::text::NameEncoding;
 use crate::{Error, deflate};
+
+pub use archive::{Archive, Reader};
 
 const FVCT_FLAGS: usize = 12;
 const FVCT_TYPE: usize = 44;
