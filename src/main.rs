@@ -25,6 +25,10 @@ options:
                                     type, creator and Finder flags
                        macbinary    one name.bin file holding both forks,
                                     type, creator, Finder flags and dates
+  --password <pw>    password for a password-protected Mac archive, whose
+                     file data is encrypted: the installer's single password,
+                     or, for an installer that accepts many generated
+                     passwords, any one of them
   --encoding <name>  text encoding of the names in a Mac archive: macroman,
                      macjapanese, mackorean, macchinesesimp, macchinesetrad
                      or maccyrillic. By default it is read from the
@@ -41,6 +45,8 @@ struct Args {
     forks: ForkFormat,
     /// `None` to take the encoding from the installer itself
     encoding: Option<NameEncoding>,
+    /// The installer password, for archives whose file data is encrypted
+    password: Option<Vec<u8>>,
 }
 
 fn parse_fork_format(value: &str) -> Result<ForkFormat, String> {
@@ -61,6 +67,7 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Opti
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut forks = ForkFormat::default();
     let mut encoding = None;
+    let mut password = None;
     let parse_encoding = |value: &str| {
         NameEncoding::from_name(value).ok_or_else(|| format!("unknown encoding '{value}'"))
     };
@@ -88,11 +95,18 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Opti
                 let value = args.next().ok_or("--encoding needs a name")?;
                 encoding = Some(parse_encoding(&value.to_string_lossy())?);
             }
+            Some("--password") => {
+                let value = args.next().ok_or("--password needs a value")?;
+                let value = value.to_str().ok_or("--password must be valid UTF-8")?;
+                password = Some(value.as_bytes().to_vec());
+            }
             Some(other) => {
                 if let Some(value) = other.strip_prefix("--forks=") {
                     forks = parse_fork_format(value)?;
                 } else if let Some(value) = other.strip_prefix("--encoding=") {
                     encoding = Some(parse_encoding(value)?);
+                } else if let Some(value) = other.strip_prefix("--password=") {
+                    password = Some(value.as_bytes().to_vec());
                 } else {
                     return Err(format!("unknown option '{other}'"));
                 }
@@ -113,6 +127,7 @@ fn parse_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Opti
         out_dir,
         forks,
         encoding,
+        password,
     }))
 }
 
@@ -139,7 +154,14 @@ fn main() {
 
     match unvise::detect_format(raw) {
         InputKind::Mac(data) => extract_mac(data, &args, encoding),
-        InputKind::WinPe(data) => extract_win(data, &args.input, &args.out_dir),
+        InputKind::WinPe(data) => {
+            if args.password.is_some() {
+                eprintln!(
+                    "note: Windows installers do not encrypt their files; --password is not needed and is ignored"
+                );
+            }
+            extract_win(data, &args.input, &args.out_dir);
+        }
         _ => fail("not a recognized VISE archive"),
     }
 }
@@ -169,7 +191,12 @@ fn extract_mac(data: Vec<u8>, args: &Args, encoding: NameEncoding) {
     } else {
         Archive::parse_segments_with_encoding(data, &segments, encoding)
     };
-    let archive = archive.unwrap_or_else(|e| fail(&e.to_string()));
+    let mut archive = archive.unwrap_or_else(|e| fail(&e.to_string()));
+    if let Some(password) = &args.password {
+        archive = archive
+            .with_password(password)
+            .unwrap_or_else(|e| fail(&e.to_string()));
+    }
 
     let info = &archive.info;
     let files = archive.files().count();
@@ -192,7 +219,12 @@ fn extract_mac(data: Vec<u8>, args: &Args, encoding: NameEncoding) {
     let result = archive
         .extract_with_options(out_dir, &options, report)
         .unwrap_or_else(|e| fail(&e.to_string()));
-    finish(result);
+    // encrypted file data fails to decode in every file, with errors that do
+    // not say why
+    let hint = (args.password.is_none() && result.extracted == 0 && result.failed > 0).then_some(
+        "no file decoded. If this installer asks for a password, pass it with --password",
+    );
+    finish(&result, hint);
 }
 
 fn extract_win(data: Vec<u8>, input: &Path, out_dir: &Path) {
@@ -226,7 +258,7 @@ fn extract_win(data: Vec<u8>, input: &Path, out_dir: &Path) {
     let result = archive
         .extract_with(out_dir, report)
         .unwrap_or_else(|e| fail(&e.to_string()));
-    finish(result);
+    finish(&result, None);
 }
 
 /// Prints one line per entry as the library works through the archive
@@ -264,12 +296,15 @@ fn report(progress: Progress<'_>) {
 
 /// Prints the totals. The exit status is 1 if an entry failed or the run
 /// stopped before the end of the archive
-fn finish(result: unvise::ExtractResult) {
+fn finish(result: &unvise::ExtractResult, hint: Option<&str>) {
     eprintln!();
     eprintln!(
         "Done: {} extracted, {} skipped, {} failed",
         result.extracted, result.skipped, result.failed
     );
+    if let Some(hint) = hint {
+        eprintln!("hint: {hint}");
+    }
     if result.failed > 0 || result.stopped_early {
         process::exit(1);
     }
@@ -574,6 +609,16 @@ mod tests {
             .unwrap();
         assert_eq!(a.encoding, Some(unvise::NameEncoding::MacRoman));
 
+        assert_eq!(a.password, None);
+        let a = args(&["--password", "my-secret", "Installer"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.password.as_deref(), Some(&b"my-secret"[..]));
+        let a = args(&["Installer", "--password=123451-B3160064-1"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.password.as_deref(), Some(&b"123451-B3160064-1"[..]));
+
         // after `--` a leading dash is part of a file name
         let a = args(&["--", "-odd name"]).unwrap().unwrap();
         assert_eq!(a.input, Path::new("-odd name"));
@@ -587,6 +632,7 @@ mod tests {
         assert!(args(&["--frobnicate", "Installer"]).is_err());
         assert!(args(&["--encoding", "klingon", "Installer"]).is_err());
         assert!(args(&["Installer", "--encoding"]).is_err());
+        assert!(args(&["Installer", "--password"]).is_err());
         assert!(args(&["a", "b", "c"]).is_err());
     }
 

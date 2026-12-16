@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- Mac: `--password` on the CLI, and `Archive::with_password`, decrypt the file data of a password-protected installer. The password is the installer's single password, or any of the generated passwords an auto-validating installer accepts (or the numeric seed it was built with). A wrong password is reported as `Error::WrongPassword`. The file table is not encrypted, so the archive parses and lists its files without the password
+- CLI: when no file decodes and no password was given, a hint to try `--password`
+
 ## 0.5.2
 
 ### Added
